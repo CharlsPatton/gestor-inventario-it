@@ -1,22 +1,22 @@
 # Gestor de Inventario IT
 
-Aplicación web para centralizar el parque informático de una organización: equipos, asignaciones, estados, mantenimiento y documentación de entrega.
+Aplicación web para centralizar activos tecnológicos, asignaciones, estados, mantenimiento y fichas de entrega.
 
-> Esta edición pública es un proyecto de portfolio. Incluye únicamente datos ficticios generados para demostración; no contiene información del inventario de producción.
+> Esta edición pública es un proyecto de portfolio. Incluye únicamente datos ficticios y no contiene información del inventario de producción.
 
 ## Funcionalidades
 
 - Panel resumen con métricas del inventario.
-- Búsqueda y filtros por equipo, persona, ubicación, estado y tipo.
+- Búsqueda y filtros por equipo, persona, estado y tipo.
+- Paginación con selector de 12, 25, 50 o 100 registros.
 - Alta, edición y consulta de activos.
 - Gestión de asignaciones y mantenimiento.
 - Exportación de los resultados filtrados a CSV.
 - Importación de fichas de entrega en PDF.
-- OCR ejecutado en el navegador para detectar persona, productos y números de serie.
-- Confirmación manual antes de aplicar una asignación detectada desde un PDF.
-- Persistencia en SQLite mediante un volumen de Docker.
+- OCR en el navegador para detectar personas, productos y números de serie.
+- Confirmación manual antes de modificar una asignación.
+- Persistencia en SQLite mediante un volumen Docker.
 - Acceso protegido con autenticación básica de Caddy.
-- Diseño adaptable a ordenador y móvil.
 
 ## Arquitectura
 
@@ -29,17 +29,15 @@ flowchart LR
     W --> O[PDF.js + Tesseract OCR]
 ```
 
-La API no publica ningún puerto directamente. Caddy actúa como único punto de entrada, protege la aplicación y, cuando se configura un dominio, gestiona HTTPS automáticamente.
+La API no expone ningún puerto directamente. Caddy es el único punto de entrada y protege la aplicación.
 
-## Puesta en marcha local
+## Puesta en marcha
 
 Requisitos:
 
 - Docker Engine
 - Docker Compose
 - Linux o una máquina virtual Linux accesible desde la red
-
-Clona el repositorio y ejecuta el asistente:
 
 ```bash
 git clone https://github.com/CharlsPatton/gestor-inventario-it.git
@@ -48,9 +46,7 @@ bash scripts/docker-local-setup.sh
 docker compose up -d --build
 ```
 
-El asistente detecta la IP del servidor y solicita un usuario y una contraseña. Al terminar, muestra la dirección que debes abrir desde otro equipo de la red.
-
-Comprueba el despliegue con:
+Comprueba el despliegue:
 
 ```bash
 docker compose ps
@@ -69,43 +65,39 @@ La configuración con dominio, HTTPS, actualizaciones y copias de seguridad est�
 
 ## Flujo de asignación desde PDF
 
-1. El usuario carga una ficha de entrega escaneada.
-2. PDF.js renderiza sus páginas y Tesseract aplica OCR en el propio navegador.
-3. La aplicación identifica la persona, los productos y posibles números de serie.
+1. El usuario carga una ficha de entrega.
+2. PDF.js renderiza sus páginas y Tesseract aplica OCR en el navegador.
+3. La aplicación identifica persona, productos y posibles números de serie.
 4. Los números de serie se comparan con el inventario.
-5. Se presenta una vista previa para revisar y confirmar la asignación.
+5. El usuario revisa una vista previa y confirma la asignación.
 
-La confirmación humana evita modificar el inventario cuando el escaneo confunde caracteres similares, como `O/0` o `I/1`.
+La revisión humana reduce el riesgo de modificar el inventario cuando el OCR confunde caracteres parecidos, como `O/0` o `I/1`.
 
 ## Tecnologías
 
 - React 19 y Next.js 16
 - TypeScript
-- Tailwind CSS
-- Node.js
-- SQLite
+- Node.js y SQLite
 - PDF.js y Tesseract.js
 - Docker Compose
 - Caddy
 
-## Seguridad y datos
+## Seguridad
 
-- El repositorio contiene solo registros de demostración.
-- `.env`, la base de datos y el archivo de credenciales generado están excluidos de Git.
-- Caddy almacena un hash bcrypt, no la contraseña en texto plano.
-- El modo HTTP local está pensado únicamente para una red privada o para utilizarse detrás de una VPN o túnel seguro.
-- Antes de publicar una instancia real deben configurarse HTTPS, copias de seguridad y control de acceso adecuado a la organización.
+- Los 30 activos incluidos son completamente ficticios.
+- `.env`, bases de datos y credenciales están excluidos de Git.
+- Caddy guarda un hash bcrypt, no la contraseña en texto plano.
+- El modo HTTP local debe limitarse a una red privada o situarse detrás de una VPN o túnel seguro.
 
-Consulta [SECURITY.md](./SECURITY.md) antes de usar el proyecto con datos reales.
+Consulta [SECURITY.md](./SECURITY.md) antes de utilizar el proyecto con datos reales.
 
 ## Próximas mejoras
 
-- Inicio de sesión con Google Workspace sin depender de ChatGPT.
-- Roles granulares en la edición Docker: superadmin, administración y solo lectura.
-- Registro de auditoría de cambios.
-- Importación y exportación completa de inventarios.
+- Inicio de sesión con Google Workspace.
+- Roles granulares en Docker.
+- Registro de auditoría.
 - Copias de seguridad programadas.
 
-## Contexto del proyecto
+## Contexto
 
-El proyecto nació para transformar varias hojas de cálculo independientes en una aplicación interna mantenible. Además del desarrollo de la interfaz, incluye limpieza y normalización de datos, automatización documental mediante OCR y un despliegue autosuficiente en una máquina virtual Debian.
+El proyecto nació para transformar varias hojas de cálculo en una aplicación interna mantenible. Incluye limpieza de datos, automatización documental con OCR y un despliegue autosuficiente en una máquina virtual Debian.

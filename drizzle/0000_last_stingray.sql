@@ -1,0 +1,20 @@
+CREATE TABLE `assets` (
+	`id` text PRIMARY KEY NOT NULL,
+	`source` text NOT NULL,
+	`assigned_to` text DEFAULT '' NOT NULL,
+	`host_name` text DEFAULT '' NOT NULL,
+	`status` text DEFAULT 'Disponible' NOT NULL,
+	`ownership` text DEFAULT '' NOT NULL,
+	`type` text DEFAULT '' NOT NULL,
+	`serial` text DEFAULT '' NOT NULL,
+	`brand` text DEFAULT '' NOT NULL,
+	`model` text DEFAULT '' NOT NULL,
+	`specs` text DEFAULT '' NOT NULL,
+	`previous_users` text DEFAULT '' NOT NULL,
+	`notes` text DEFAULT '' NOT NULL,
+	`value` text DEFAULT '' NOT NULL,
+	`created_at` text NOT NULL,
+	`updated_at` text NOT NULL,
+	`quality_flags` text DEFAULT '[]' NOT NULL,
+	`revision` integer DEFAULT 1 NOT NULL
+);
