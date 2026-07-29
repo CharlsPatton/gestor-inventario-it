@@ -1,0 +1,14 @@
+.git
+.github
+.gitignore
+.next
+.sites-runtime
+.wrangler
+node_modules
+dist
+backups
+.env*
+docker/caddy/users.caddy
+npm-debug.log*
+outputs
+work
