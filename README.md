@@ -14,7 +14,9 @@ Aplicación web para centralizar activos tecnológicos, asignaciones, estados, m
 - Exportación de los resultados filtrados a CSV.
 - Importación de fichas de entrega en PDF.
 - OCR en el navegador para detectar personas, productos y números de serie.
-- Confirmación manual antes de modificar una asignación.
+- Alta y asignación por lote de los productos detectados en el PDF.
+- Reutilización de activos existentes por ID o número de serie para evitar duplicados.
+- Confirmación manual antes de crear o modificar las asignaciones.
 - Persistencia en SQLite mediante un volumen Docker.
 - Acceso protegido con autenticación básica de Caddy.
 

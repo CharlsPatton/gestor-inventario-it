@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import PdfAssignmentModal from "./pdf-assignment-modal";
+import PdfAssignmentModal, { type PdfImportProduct } from "./pdf-assignment-modal";
 import UserManagement from "./user-management";
 
 type Asset = {
@@ -94,7 +94,7 @@ export default function InventoryApp({ currentUser }: { currentUser: CurrentUser
 
   const showNotice = (message: string) => { setNotice(message); window.setTimeout(() => setNotice(""), 2600); };
   const saveAsset = async (asset: Asset) => {
-    if (!canWrite) { showNotice("Tu cuenta tiene permisos de solo lectura"); return; }
+    if (!canWrite) { showNotice("Tu cuenta tiene permisos de solo lectura"); return false; }
     const now = new Date().toISOString().slice(0, 10);
     const next = { ...asset, updatedAt: now, createdAt: asset.createdAt || now, id: asset.id || String(Math.max(...assets.map(a => Number(a.id) || 0)) + 1).padStart(4, "0"), qualityFlags: asset.serial ? asset.qualityFlags.filter(f => f !== "Sin número de serie") : Array.from(new Set([...asset.qualityFlags, "Sin número de serie"])) };
     const method = asset.id ? "PUT" : "POST";
@@ -105,7 +105,32 @@ export default function InventoryApp({ currentUser }: { currentUser: CurrentUser
       const saved = data.asset as Asset;
       setAssets(current => current.some(a => a.id === saved.id) ? current.map(a => a.id === saved.id ? saved : a) : [saved, ...current]);
       setEditing(null); setSelected(saved); showNotice(asset.id ? "Equipo actualizado" : "Equipo añadido");
-    } catch (error) { showNotice(error instanceof Error ? error.message : "No se pudo guardar el equipo"); }
+      return true;
+    } catch (error) {
+      showNotice(error instanceof Error ? error.message : "No se pudo guardar el equipo");
+      return false;
+    }
+  };
+  const importPdfAssets = async (person: string, products: PdfImportProduct[]) => {
+    if (!canWrite) { showNotice("Tu cuenta tiene permisos de solo lectura"); return null; }
+    try {
+      const response = await fetch("/api/assets/pdf-import", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ person, products }),
+      });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error || "No se pudo importar el PDF");
+      const saved = data.assets as Asset[];
+      setAssets(current => {
+        const incoming = new Map(saved.map(asset => [asset.id, asset]));
+        return [...saved, ...current.filter(asset => !incoming.has(asset.id))];
+      });
+      return { assigned: Number(data.assigned || saved.length), created: Number(data.created || 0) };
+    } catch (error) {
+      showNotice(error instanceof Error ? error.message : "No se pudo importar el PDF");
+      return null;
+    }
   };
   const exportCsv = () => {
     const fields: (keyof Asset)[] = ["id", "source", "assignedTo", "hostName", "status", "ownership", "type", "serial", "brand", "model", "specs", "previousUsers", "notes", "value"];
@@ -177,7 +202,7 @@ export default function InventoryApp({ currentUser }: { currentUser: CurrentUser
     </main>
     {selected && <DetailDrawer asset={selected} canEdit={canWrite} onClose={() => setSelected(null)} onEdit={() => setEditing({ ...selected })}/>}
     {canWrite && editing && <EditModal asset={editing} onClose={() => setEditing(null)} onSave={saveAsset}/>}
-    {canWrite && pdfAssignment && <PdfAssignmentModal assets={assets} onClose={() => setPdfAssignment(false)} onAssign={saveAsset}/>}
+    {canWrite && pdfAssignment && <PdfAssignmentModal assets={assets} onClose={() => setPdfAssignment(false)} onImport={importPdfAssets} onComplete={(assigned, created) => showNotice(`${assigned} ${assigned === 1 ? "equipo asignado" : "equipos asignados"}${created ? ` · ${created} ${created === 1 ? "alta nueva" : "altas nuevas"}` : ""}`)}/>}
     {notice && <div className="toast" role="status">{notice}</div>}
   </div>;
 }

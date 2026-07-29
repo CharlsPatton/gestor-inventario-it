@@ -24,6 +24,13 @@ type DetectedProduct = {
   match: "exact" | "corrected" | "none";
 };
 
+export type PdfImportProduct = {
+  assetId: string;
+  article: string;
+  brandOrModel: string;
+  serial: string;
+};
+
 type PositionedText = { str: string; transform: number[] };
 
 type Progress = { label: string; value: number };
@@ -201,7 +208,17 @@ async function extractPdf(file: File, assets: PdfAsset[], update: (progress: Pro
   return { detectedName: name, products, usedOcr, pages: pdf.numPages };
 }
 
-export default function PdfAssignmentModal({ assets, onClose, onAssign }: { assets: PdfAsset[]; onClose: () => void; onAssign: (asset: PdfAsset) => Promise<void> | void }) {
+export default function PdfAssignmentModal({
+  assets,
+  onClose,
+  onImport,
+  onComplete,
+}: {
+  assets: PdfAsset[];
+  onClose: () => void;
+  onImport: (person: string, products: PdfImportProduct[]) => Promise<{ assigned: number; created: number } | null>;
+  onComplete?: (assigned: number, created: number) => void;
+}) {
   const inputRef = useRef<HTMLInputElement>(null);
   const [fileName, setFileName] = useState("");
   const [progress, setProgress] = useState<Progress | null>(null);
@@ -233,9 +250,11 @@ export default function PdfAssignmentModal({ assets, onClose, onAssign }: { asse
   const resolvedProducts = useMemo(() => (result?.products || []).map((product, index) => ({
     ...product,
     asset: product.asset || assets.find(asset => asset.id === selectedAssetIds[index]) || null,
-  })), [assets, result, selectedAssetIds]);
-  const assignableProducts = resolvedProducts.filter(product => product.asset);
-  const unresolvedProducts = resolvedProducts.filter(product => product.serial && !product.asset);
+    serial: serialQueries[index]?.trim().toUpperCase() || product.serial,
+  })), [assets, result, selectedAssetIds, serialQueries]);
+  const importableProducts = resolvedProducts.filter(product => product.asset || normalizeSerial(product.serial).length >= 3);
+  const newProducts = importableProducts.filter(product => !product.asset);
+  const incompleteProducts = resolvedProducts.filter(product => !product.asset && normalizeSerial(product.serial).length < 3);
 
   const suggestionsFor = (index: number) => {
     const term = normalizeSerial(serialQueries[index] || "");
@@ -255,23 +274,37 @@ export default function PdfAssignmentModal({ assets, onClose, onAssign }: { asse
     setSerialQueries(current => current.map((entry, position) => position === index ? asset.serial : entry));
   };
 
-  const confirm = async () => {
-    if (!assignableProducts.length || unresolvedProducts.length || !person.trim()) return;
-    setSaving(true);
-    const date = new Date().toLocaleDateString("es-ES");
-    const uniqueProducts = Array.from(new Map(assignableProducts.map(product => [product.asset!.id, product])).values());
-    for (const product of uniqueProducts) {
-      const asset = product.asset!;
-      const previous = asset.assignedTo && normalizeWords(asset.assignedTo) !== normalizeWords(person)
-        ? Array.from(new Set([...asset.previousUsers.split(",").map(value => value.trim()).filter(Boolean), asset.assignedTo])).join(", ")
-        : asset.previousUsers;
-      const note = `Asignación confirmada desde PDF el ${date}${product.article ? ` · ${product.article}` : ""}`;
-      await onAssign({ ...asset, assignedTo: person.trim(), status: "En uso", previousUsers: previous, notes: asset.notes.includes(note) ? asset.notes : [asset.notes, note].filter(Boolean).join(" · ") });
-    }
-    setSaving(false); onClose();
+  const resetFile = () => {
+    setResult(null);
+    setFileName("");
+    setError("");
+    setSerialQueries([]);
+    setSelectedAssetIds([]);
+    if (inputRef.current) inputRef.current.value = "";
   };
 
-  const conflicts = assignableProducts.filter(product => product.asset?.assignedTo && person && normalizeWords(product.asset.assignedTo) !== normalizeWords(person));
+  const confirm = async () => {
+    if (!importableProducts.length || !person.trim()) return;
+    setSaving(true);
+    setError("");
+    try {
+      const saved = await onImport(person.trim(), importableProducts.map(product => ({
+        assetId: product.asset?.id || "",
+        article: product.article,
+        brandOrModel: product.model,
+        serial: product.asset?.serial || product.serial,
+      })));
+      if (!saved) throw new Error("No se pudo completar la importación del PDF.");
+      onComplete?.(saved.assigned, saved.created);
+      onClose();
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "No se pudieron guardar las asignaciones.");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const conflicts = importableProducts.filter(product => product.asset?.assignedTo && person && normalizeWords(product.asset.assignedTo) !== normalizeWords(person));
   return <div className="modal-wrap" role="dialog" aria-modal="true" aria-label="Asignar equipo desde PDF">
     <button className="modal-backdrop" aria-label="Cerrar" onClick={onClose}/>
     <section className="modal pdf-modal">
@@ -281,22 +314,23 @@ export default function PdfAssignmentModal({ assets, onClose, onAssign }: { asse
         {progress && <span className="progress-track"><i style={{ width: `${progress.value}%` }}/></span>}
       </button>}
       <input ref={inputRef} className="visually-hidden" type="file" accept="application/pdf,.pdf" onChange={event => void processFile(event.target.files?.[0])}/>
-      {error && <div className="pdf-error"><b>No se pudo analizar</b><span>{error}</span><button type="button" className="secondary" onClick={() => inputRef.current?.click()}>Elegir otro PDF</button></div>}
+      {error && <div className="pdf-error"><b>{result ? "No se pudo guardar" : "No se pudo analizar"}</b><span>{error}</span>{!result && <button type="button" className="secondary" onClick={() => inputRef.current?.click()}>Elegir otro PDF</button>}</div>}
       {result && <div className="pdf-result">
         <label className="pdf-person">Persona detectada<input value={person} onChange={event => setPerson(event.target.value)} placeholder="Nombre y apellidos"/><small>Revísalo antes de confirmar; puedes corregirlo aquí.</small></label>
         {!person && <div className="warning-box"><span>!</span><div><b>No se detectó el nombre</b><span>Escríbelo manualmente para poder confirmar la asignación.</span></div></div>}
-        <div className="detected-products-head"><div><b>Productos detectados</b><span>{result.products.length} {result.products.length === 1 ? "producto" : "productos"} en el documento</span></div><span className={unresolvedProducts.length ? "pending" : "complete"}>{assignableProducts.length}/{result.products.length} vinculados</span></div>
+        <div className="detected-products-head"><div><b>Productos detectados</b><span>{result.products.length} {result.products.length === 1 ? "producto" : "productos"} en el documento</span></div><span className={incompleteProducts.length ? "pending" : "complete"}>{importableProducts.length}/{result.products.length} preparados</span></div>
         {!result.products.length && <div className="warning-box"><span>!</span><div><b>No se detectaron productos</b><span>El documento no coincide con la estructura esperada o la tabla está vacía.</span></div></div>}
         <div className="detected-products">{resolvedProducts.map((product, index) => {
           const suggestions = suggestionsFor(index);
           return <section className={`detected-product ${product.asset ? "matched" : "unmatched"}`} key={`${product.serial}-${index}`}><div className="product-source"><span>{product.asset ? "✓" : "!"}</span><div><small>{product.article || "Producto sin tipo"}</small><b>{product.model || "Modelo no indicado"}</b><code>{product.serial || "Sin número de serie"}</code></div></div>
-            {product.asset ? <div className="product-match"><span>Equipo #{product.asset.id}</span><b>{[product.asset.brand, product.asset.model].filter(Boolean).join(" ") || product.asset.hostName}</b><small>{product.match === "corrected" ? "Coincidencia corregida" : product.match === "exact" ? "Coincidencia exacta" : "Seleccionado manualmente"}</small></div> : product.serial ? <div className="serial-picker"><label>Buscar serie<input value={serialQueries[index] || ""} onChange={event => changeSerial(index, event.target.value)} placeholder="Número de serie" autoComplete="off"/></label>{suggestions.length > 0 && <div className="serial-suggestions">{suggestions.map(asset => <button type="button" key={asset.id} onClick={() => chooseAsset(index, asset)}><span><b>{asset.serial}</b><small>Equipo #{asset.id}</small></span><span>{[asset.brand, asset.model].filter(Boolean).join(" ") || asset.hostName}</span></button>)}</div>}</div> : <div className="product-no-serial">No se puede vincular sin número de serie</div>}
+            {product.asset ? <div className="product-match"><span>Equipo #{product.asset.id}</span><b>{[product.asset.brand, product.asset.model].filter(Boolean).join(" ") || product.asset.hostName}</b><small>{product.match === "corrected" ? "Coincidencia corregida" : product.match === "exact" ? "Coincidencia exacta" : "Seleccionado manualmente"}</small></div> : product.serial ? <div className="serial-picker"><label>Número de serie<input value={serialQueries[index] || ""} onChange={event => changeSerial(index, event.target.value)} placeholder="Número de serie" autoComplete="off"/><small>{suggestions.length ? "Selecciona una coincidencia si ya existe" : "Se añadirá al inventario y se asignará al usuario"}</small></label>{suggestions.length > 0 && <div className="serial-suggestions">{suggestions.map(asset => <button type="button" key={asset.id} onClick={() => chooseAsset(index, asset)}><span><b>{asset.serial}</b><small>Equipo #{asset.id}</small></span><span>{[asset.brand, asset.model].filter(Boolean).join(" ") || asset.hostName}</span></button>)}</div>}</div> : <div className="product-no-serial">Falta el número de serie para darlo de alta</div>}
           </section>;
         })}</div>
         {conflicts.length > 0 && <div className="warning-box"><span>!</span><div><b>{conflicts.length === 1 ? "Cambio de usuario" : "Cambios de usuario"}</b><span>Los usuarios actuales se conservarán en el historial anterior.</span></div></div>}
-        {unresolvedProducts.length > 0 && <div className="warning-box"><span>!</span><div><b>Faltan productos por vincular</b><span>Selecciona el equipo correcto en cada fila con número de serie antes de confirmar.</span></div></div>}
+        {newProducts.length > 0 && <div className="pdf-create-box"><span>+</span><div><b>Se añadirán {newProducts.length} {newProducts.length === 1 ? "producto nuevo" : "productos nuevos"}</b><span>Se crearán en el inventario con los datos del PDF y quedarán vinculados a {person || "la persona indicada"}.</span></div></div>}
+        {incompleteProducts.length > 0 && <div className="warning-box"><span>!</span><div><b>{incompleteProducts.length} {incompleteProducts.length === 1 ? "producto necesita revisión" : "productos necesitan revisión"}</b><span>Introduce un número de serie válido para poder incluirlos.</span></div></div>}
         <div className="pdf-meta">{result.pages} pág. · {result.usedOcr ? "OCR aplicado al escaneo" : "texto digital extraído"}</div>
-        <div className="modal-actions"><button type="button" className="secondary" onClick={() => { setResult(null); setFileName(""); setError(""); setSerialQueries([]); setSelectedAssetIds([]); }}>Usar otro PDF</button><button type="button" className="primary" disabled={!assignableProducts.length || unresolvedProducts.length > 0 || !person.trim() || saving} onClick={() => void confirm()}>{saving ? "Guardando…" : `Confirmar ${assignableProducts.length} ${assignableProducts.length === 1 ? "asignación" : "asignaciones"}`}</button></div>
+        <div className="modal-actions"><button type="button" className="secondary" onClick={resetFile}>Usar otro PDF</button><button type="button" className="primary" disabled={!importableProducts.length || Boolean(incompleteProducts.length) || !person.trim() || saving} onClick={() => void confirm()}>{saving ? "Guardando…" : `Confirmar ${importableProducts.length} ${importableProducts.length === 1 ? "asignación" : "asignaciones"}${newProducts.length ? ` · crear ${newProducts.length}` : ""}`}</button></div>
       </div>}
     </section>
   </div>;

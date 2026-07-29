@@ -68,6 +68,27 @@ const mapRow = row => ({
   revision: Number(row.revision || 1),
 });
 
+const normalizeSerial = value => String(value || "").toUpperCase().replace(/[^A-Z0-9]/g, "");
+const cleanText = (value, maximum = 160) => String(value || "").replace(/\s+/g, " ").trim().slice(0, maximum);
+const typeNames = new Map([
+  ["PORTATIL", "Portátil"], ["RATON", "Ratón"], ["TECLADO", "Teclado"],
+  ["CASCOS", "Cascos"], ["AURICULARES", "Auriculares"], ["SPLIT", "Split"],
+  ["MONITOR", "Monitor"], ["TELEFONO", "Teléfono"], ["DOCK", "Dock"],
+]);
+const inventoryType = value => {
+  const cleaned = cleanText(value, 80);
+  const key = cleaned.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toUpperCase();
+  return typeNames.get(key) || cleaned || "Periférico";
+};
+const appendPreviousUser = (previousUsers, assignedTo, person) => {
+  if (!assignedTo || assignedTo.localeCompare(person, "es", { sensitivity: "base" }) === 0) return previousUsers || "";
+  return Array.from(new Set([...(previousUsers || "").split(",").map(value => value.trim()).filter(Boolean), assignedTo])).join(", ");
+};
+const appendPdfNote = (notes, article, date) => {
+  const note = `Asignación confirmada desde PDF el ${date}${article ? ` · ${article}` : ""}`;
+  return String(notes || "").includes(note) ? String(notes || "") : [notes, note].filter(Boolean).join(" · ");
+};
+
 function json(response, status, payload) {
   const body = JSON.stringify(payload);
   response.writeHead(status, {
@@ -95,12 +116,98 @@ const update = db.prepare(`UPDATE assets SET
   model=?, specs=?, previous_users=?, notes=?, value=?, updated_at=?, quality_flags=?, revision=revision+1
   WHERE id=?`);
 
+function importPdfAssets(payload) {
+  const person = cleanText(payload?.person, 160);
+  const products = Array.isArray(payload?.products) ? payload.products.slice(0, 100) : [];
+  if (!person) throw new Error("PERSON_REQUIRED");
+  if (!products.length) throw new Error("PRODUCTS_REQUIRED");
+
+  const allRows = db.prepare("SELECT * FROM assets").all();
+  const byId = new Map(allRows.map(row => [String(row.id), row]));
+  const bySerial = new Map(allRows.filter(row => normalizeSerial(row.serial)).map(row => [normalizeSerial(row.serial), row]));
+  const unique = new Map();
+  for (const product of products) {
+    const assetId = cleanText(product?.assetId, 40);
+    const serial = cleanText(product?.serial, 80).toUpperCase();
+    const normalized = normalizeSerial(serial);
+    const existing = (assetId && byId.get(assetId)) || (normalized && bySerial.get(normalized)) || null;
+    if (!existing && normalized.length < 3) throw new Error("SERIAL_REQUIRED");
+    const key = existing ? `id:${existing.id}` : `serial:${normalized}`;
+    if (!unique.has(key)) unique.set(key, { product, existing, serial });
+  }
+
+  const now = new Date().toISOString().slice(0, 10);
+  const displayDate = new Intl.DateTimeFormat("es-ES").format(new Date());
+  let nextId = Number(db.prepare("SELECT MAX(CAST(id AS INTEGER)) AS id FROM assets").get().id || 0);
+  let created = 0;
+  const savedIds = [];
+
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    for (const { product, existing, serial } of unique.values()) {
+      const article = cleanText(product?.article, 80);
+      if (existing) {
+        update.run(
+          existing.source || "", person, existing.host_name || "", "En uso",
+          existing.ownership || "", existing.type || inventoryType(article), existing.serial || serial,
+          existing.brand || "", existing.model || "", existing.specs || "",
+          appendPreviousUser(existing.previous_users, existing.assigned_to, person),
+          appendPdfNote(existing.notes, article, displayDate), existing.value || "", now,
+          existing.quality_flags || "[]", String(existing.id),
+        );
+        savedIds.push(String(existing.id));
+        continue;
+      }
+
+      nextId += 1;
+      created += 1;
+      const asset = {
+        id: String(nextId).padStart(4, "0"),
+        source: "Alta desde PDF",
+        assignedTo: person,
+        hostName: "",
+        status: "En uso",
+        ownership: "Organización",
+        type: inventoryType(article),
+        serial,
+        brand: cleanText(product?.brandOrModel, 120),
+        model: "",
+        specs: "",
+        previousUsers: "",
+        notes: appendPdfNote("", article, displayDate),
+        value: "",
+        createdAt: now,
+        updatedAt: now,
+        qualityFlags: [],
+      };
+      insert.run(...toParams(asset));
+      savedIds.push(asset.id);
+    }
+    db.exec("COMMIT");
+  } catch (error) {
+    db.exec("ROLLBACK");
+    throw error;
+  }
+
+  const select = db.prepare("SELECT * FROM assets WHERE id = ?");
+  return {
+    assets: savedIds.map(id => mapRow(select.get(id))),
+    assigned: savedIds.length,
+    created,
+  };
+}
+
 const server = createServer(async (request, response) => {
   const url = new URL(request.url || "/", "http://api");
   if (url.pathname === "/health") return json(response, 200, { status: "ok" });
-  if (url.pathname !== "/api/assets") return json(response, 404, { error: "Not found" });
 
   try {
+    if (url.pathname === "/api/assets/pdf-import" && request.method === "POST") {
+      return json(response, 200, importPdfAssets(await readJson(request)));
+    }
+
+    if (url.pathname !== "/api/assets") return json(response, 404, { error: "Not found" });
+
     if (request.method === "GET") {
       const rows = db.prepare("SELECT * FROM assets ORDER BY CAST(id AS INTEGER), id").all();
       return json(response, 200, { assets: rows.map(mapRow) });
@@ -134,6 +241,9 @@ const server = createServer(async (request, response) => {
   } catch (error) {
     console.error(error);
     if (error?.message === "PAYLOAD_TOO_LARGE") return json(response, 413, { error: "Payload too large" });
+    if (error?.message === "PERSON_REQUIRED") return json(response, 400, { error: "Indica la persona a la que se asignarán los productos." });
+    if (error?.message === "PRODUCTS_REQUIRED") return json(response, 400, { error: "El PDF no contiene productos importables." });
+    if (error?.message === "SERIAL_REQUIRED") return json(response, 400, { error: "Todos los productos nuevos necesitan un número de serie válido." });
     return json(response, 400, { error: "Solicitud no válida" });
   }
 });
